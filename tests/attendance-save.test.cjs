@@ -27,63 +27,73 @@ async function setup(options = {}) {
     app.evaluate(`onPresenceEdited('${backend.classId}')`);
   };
   return { backend, storage, timers, app, el, studentIds, edit,
+    save: () => app.evaluate(`submitPresence('${backend.classId}')`),
     storageKey: 'lavi_presence_drafts_v1:' + actor.id };
 }
 
-const SAVE_DELAY = 3 * 60 * 1000;
-
+const IDLE_TIME = 10 * 60 * 1000;
 const presenceWrites = backend => backend.writes.filter(write => write.table === F.presence);
 const draftText = fixture => fixture.storage.getItem(fixture.storageKey) || '';
 
-test('ouvrir les présences ne crée rien et ne propose plus de bouton de sauvegarde', async () => {
-  const { backend, timers, el } = await setup();
-  await timers.advance(SAVE_DELAY + 1000);
+test('ouvrir les présences affiche le bouton שמור sans créer de séance', async () => {
+  const { backend, timers, el, app } = await setup();
+  await timers.advance(IDLE_TIME);
   assert.equal(presenceWrites(backend).length, 0);
-  assert.equal(el('pres-btn'), null);
+  assert.ok(el('pres-btn'));
+  assert.equal(el('pres-btn').disabled, false);
+  assert.match(app.document.getElementById('tab-presence').innerHTML, /שמור/);
 });
 
-test('chaque saisie est mémorisée immédiatement et repousse la synchronisation de trois minutes', async () => {
+test('la saisie reste locale jusqu’à שמור, même après attente ou retour en ligne', async () => {
   const fixture = await setup();
-  const { backend, timers, edit, el } = fixture;
+  const { backend, timers, edit, el, app } = fixture;
   edit('4.3', 'Diapositive 12');
   assert.match(draftText(fixture), /4\.3/);
   assert.match(draftText(fixture), /Diapositive 12/);
-  await timers.advance(SAVE_DELAY - 1);
+  await timers.advance(IDLE_TIME);
   assert.equal(presenceWrites(backend).length, 0);
   edit('4.3', 'Diapositive 14');
-  await timers.advance(SAVE_DELAY - 1);
+  await app.dispatchEvent('online');
+  await timers.advance(IDLE_TIME);
   assert.equal(presenceWrites(backend).length, 0);
-  await timers.advance(1);
+  assert.equal(await fixture.save(), true);
   assert.equal(presenceWrites(backend).length, 1);
   const record = backend.data[F.presence][0];
   assert.equal(record.fields[F.pChapter], '4.3');
   assert.equal(record.fields[F.pLesson], 'Diapositive 14');
   assert.equal(record.fields[F.pPresent], true);
   assert.equal(el('pres-lecon').value, 'Diapositive 14');
+  assert.equal(el('pres-save-status').dataset.status, 'saved');
+  assert.equal(draftText(fixture), '');
 });
 
-test('un chapitre incomplet reste en mémoire sans être envoyé à Airtable', async () => {
+test('שמור refuse un chapitre incomplet et conserve la saisie à corriger', async () => {
   const fixture = await setup();
   fixture.edit('4.', 'À compléter');
-  await fixture.timers.advance(SAVE_DELAY + 1000);
+  assert.equal(await fixture.save(), false);
+  await fixture.timers.advance(IDLE_TIME);
   assert.equal(presenceWrites(fixture.backend).length, 0);
   assert.match(draftText(fixture), /À compléter/);
-  assert.notEqual(fixture.app.document.activeElement, fixture.el('pres-chapitre'));
+  assert.equal(fixture.el('pres-save-status').dataset.status, 'invalid');
+  assert.match(fixture.el('pres-save-status').textContent, /1\.3/);
+  fixture.edit('4.3', 'Corrigé');
+  assert.equal(await fixture.save(), true);
 });
 
-test('les motifs des absences sont synchronisés avec la présence', async () => {
+test('les motifs des absences sont enregistrés avec les présences au clic', async () => {
   const fixture = await setup();
-  const { backend, app, timers, studentIds, el } = fixture;
+  const { backend, app, studentIds, el } = fixture;
   el('pres-chapitre').value = '4.3';
   app.document.getElementById('pc-' + backend.classId + '-' + studentIds[0]).checked = false;
   app.document.getElementById('pm-' + backend.classId + '-' + studentIds[0]).value = 'Malade';
   app.evaluate(`onPresenceEdited('${backend.classId}')`);
-  await timers.advance(SAVE_DELAY);
+  assert.equal(backend.data[F.presence].length, 0);
+  await fixture.save();
   assert.equal(backend.data[F.presence][0].fields[F.pPresent], false);
   assert.equal(backend.data[F.presence][0].fields[F.pMotif], 'Malade');
 });
 
-test('un changement de date conserve chaque brouillon sous la date de sa séance', async () => {
+test('שמור valide seulement la date choisie et conserve le brouillon de l’autre séance', async () => {
   const fixture = await setup();
   const { backend, app, el, edit, timers, studentIds } = fixture;
   edit('4.3', 'Séance du mardi');
@@ -95,24 +105,41 @@ test('un changement de date conserve chaque brouillon sous la date de sa séance
   assert.equal(el('pres-chapitre').value, '4.3');
   assert.equal(el('pres-lecon').value, 'Séance du mardi');
   assert.equal(app.document.getElementById('pc-' + backend.classId + '-' + studentIds[0]).checked, true);
-  await timers.advance(SAVE_DELAY);
+  await timers.advance(IDLE_TIME);
+  assert.equal(backend.data[F.presence].length, 0);
+  await fixture.save();
+  assert.equal(backend.data[F.presence].length, 1);
+  assert.equal(backend.data[F.presence][0].fields[F.pDate].slice(0, 10), '2026-11-03');
+  assert.match(draftText(fixture), /Séance du lundi/);
+  assert.doesNotMatch(draftText(fixture), /Séance du mardi/);
+  el('pres-date').value = '2026-11-02';
+  await app.evaluate(`onPresenceDateChange('${backend.classId}')`);
+  assert.equal(el('pres-lecon').value, 'Séance du lundi');
+  await fixture.save();
   const sessions = Object.fromEntries(backend.data[F.presence].map(record => [
     record.fields[F.pDate].slice(0, 10), record.fields[F.pLesson]
   ]));
   assert.deepEqual(sessions, { '2026-11-03': 'Séance du mardi', '2026-11-02': 'Séance du lundi' });
-  assert.equal(el('pres-date').value, '2026-11-03');
-  assert.equal(el('pres-lecon').value, 'Séance du mardi');
 });
 
-test('un échec conserve le brouillon, qui est restauré et synchronisé après rechargement', async () => {
+test('un échec garde le brouillon sans nouvel envoi automatique, y compris après rechargement', async () => {
   const fixture = await setup();
+  let attempts = 0;
   fixture.app.context.__failingApi = async (base, table, params, method, body) => {
-    if (table === F.presence && method !== 'GET') throw new Error('Network unavailable');
+    if (table === F.presence && method !== 'GET') {
+      attempts++;
+      throw new Error('Network unavailable');
+    }
     return fixture.backend.api(base, table, params, method, body);
   };
   fixture.app.evaluate('api = __failingApi;');
   fixture.edit('4.3', 'Brouillon conservé');
-  await fixture.timers.advance(SAVE_DELAY);
+  assert.equal(await fixture.save(), false);
+  assert.equal(fixture.el('pres-btn').disabled, false);
+  assert.equal(fixture.el('pres-save-status').dataset.status, 'error');
+  await fixture.app.dispatchEvent('online');
+  await fixture.timers.advance(IDLE_TIME);
+  assert.equal(attempts, 1);
   assert.equal(fixture.backend.data[F.presence].length, 0);
   assert.match(draftText(fixture), /Brouillon conservé/);
 
@@ -120,11 +147,13 @@ test('un échec conserve le brouillon, qui est restauré et synchronisé après 
   assert.equal(restored.el('pres-chapitre').value, '4.3');
   assert.equal(restored.el('pres-lecon').value, 'Brouillon conservé');
   assert.equal(restored.app.document.getElementById('pc-' + restored.backend.classId + '-' + restored.studentIds[0]).checked, true);
-  await restored.timers.advance(SAVE_DELAY);
+  await restored.timers.advance(IDLE_TIME);
+  assert.equal(restored.backend.data[F.presence].length, 0);
+  assert.equal(await restored.save(), true);
   assert.equal(restored.backend.data[F.presence][0].fields[F.pLesson], 'Brouillon conservé');
 });
 
-test('les modifications pendant un envoi restent affichées et sont ensuite envoyées', async () => {
+test('les modifications pendant un envoi attendent un second clic sur שמור', async () => {
   const fixture = await setup();
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });
@@ -140,20 +169,52 @@ test('les modifications pendant un envoi restent affichées et sont ensuite envo
   };
   fixture.app.evaluate('api = __delayedApi;');
   fixture.edit('4.3', 'Première version');
-  const saving = fixture.app.evaluate(`submitPresence('${fixture.backend.classId}')`);
+  const saving = fixture.save();
   await started;
+  assert.equal(fixture.el('pres-btn').disabled, true);
   fixture.edit('4.4', 'Dernière version');
+  assert.equal(fixture.el('pres-btn').disabled, true);
   release();
   await saving;
+  assert.equal(fixture.el('pres-btn').disabled, false);
   assert.equal(fixture.el('pres-chapitre').value, '4.4');
   assert.equal(fixture.el('pres-lecon').value, 'Dernière version');
-  await fixture.timers.advance(SAVE_DELAY);
+  assert.equal(fixture.el('pres-save-status').dataset.status, 'pending');
+  assert.match(draftText(fixture), /Dernière version/);
+  await fixture.timers.advance(IDLE_TIME);
+  assert.equal(presenceWrites(fixture.backend).length, 1);
+  assert.equal(fixture.backend.data[F.presence][0].fields[F.pLesson], 'Première version');
+  await fixture.save();
   assert.equal(fixture.backend.data[F.presence].length, 1);
   assert.equal(fixture.backend.data[F.presence][0].fields[F.pChapter], '4.4');
   assert.equal(fixture.backend.data[F.presence][0].fields[F.pLesson], 'Dernière version');
+  assert.equal(draftText(fixture), '');
 });
 
-test('une connexion perdue après création ne duplique pas les présences au nouvel essai', async () => {
+test('un double clic pendant la sauvegarde ne crée ni doublon ni nouveau brouillon', async () => {
+  const fixture = await setup();
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  fixture.app.context.__delayedCreate = async (base, table, params, method, body) => {
+    if (table === F.presence && method === 'POST') { entered(); await gate; }
+    return fixture.backend.api(base, table, params, method, body);
+  };
+  fixture.app.evaluate('api = __delayedCreate;');
+  fixture.edit('4.3', 'Un seul envoi');
+  const first = fixture.save();
+  await started;
+  const second = fixture.save();
+  release();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  await fixture.timers.advance(IDLE_TIME);
+  assert.equal(presenceWrites(fixture.backend).length, 1);
+  assert.equal(fixture.backend.data[F.presence].length, 1);
+  assert.equal(draftText(fixture), '');
+  assert.equal(fixture.el('pres-save-status').dataset.status, 'saved');
+});
+
+test('un nouvel essai manuel après une réponse perdue ne duplique pas les présences', async () => {
   const fixture = await setup();
   let loseResponse = true;
   fixture.app.context.__uncertainApi = async (base, table, params, method, body) => {
@@ -166,15 +227,17 @@ test('une connexion perdue après création ne duplique pas les présences au no
   };
   fixture.app.evaluate('api = __uncertainApi;');
   fixture.edit('4.3', 'Réponse perdue');
-  await fixture.timers.advance(SAVE_DELAY);
+  assert.equal(await fixture.save(), false);
   assert.equal(fixture.backend.data[F.presence].length, 1);
   assert.match(draftText(fixture), /Réponse perdue/);
-  await fixture.timers.advance(30000);
+  await fixture.timers.advance(IDLE_TIME);
+  assert.equal(presenceWrites(fixture.backend).length, 1);
+  assert.equal(await fixture.save(), true);
   assert.equal(fixture.backend.data[F.presence].length, 1);
   assert.deepEqual(presenceWrites(fixture.backend).map(write => write.method), ['POST', 'PATCH']);
 });
 
-test('un échec après un premier lot reprend sans recréer les élèves déjà enregistrés', async () => {
+test('un échec après un premier lot reprend au clic sans recréer les élèves déjà enregistrés', async () => {
   const backend = makeBackend();
   const studentIds = Array.from({ length: 12 }, (_, index) => 'recStudent' + String(index).padStart(7, '0'));
   backend.data[F.classes][0].fields[F.classStudents] = studentIds;
@@ -187,28 +250,35 @@ test('un échec après un premier lot reprend sans recréer les élèves déjà 
   };
   fixture.app.evaluate('api = __partialApi;');
   fixture.edit('4.3', 'Douze élèves');
-  await fixture.timers.advance(SAVE_DELAY);
+  assert.equal(await fixture.save(), false);
   assert.equal(backend.data[F.presence].length, 10);
-  await fixture.timers.advance(30000);
+  const writes = presenceWrites(backend).length;
+  await fixture.timers.advance(IDLE_TIME);
+  assert.equal(presenceWrites(backend).length, writes);
+  assert.equal(backend.data[F.presence].length, 10);
+  assert.equal(await fixture.save(), true);
   assert.equal(backend.data[F.presence].length, 12);
   assert.equal(new Set(backend.data[F.presence].map(record => record.fields[F.pStudent][0])).size, 12);
 });
 
-test('un remplacement est sauvegardé automatiquement et reste ouvert pour les corrections', async () => {
+test('un remplacement attend שמור puis reste ouvert pour les corrections', async () => {
   const fixture = await setup();
   const { app, backend, timers, studentIds } = fixture;
   app.context.__replacement = { id: backend.classId, num: '101', teacher: 'Beth',
     studentIds, jour: 'Mardi' };
   app.evaluate('remplacementSelected = __replacement;');
   await app.evaluate('confirmRemplacement("2026-11-01")');
-  assert.equal(app.document.getElementById('remp-submit-btn'), null);
+  assert.ok(app.document.getElementById('remp-submit-btn'));
   app.document.getElementById('remp-chapitre').value = '4.3';
   app.document.getElementById('remp-lecon').value = 'Remplacement';
   app.document.getElementById('rc-' + studentIds[0]).checked = true;
   app.evaluate('onReplacementPresenceEdited()');
-  await timers.advance(SAVE_DELAY);
+  await timers.advance(IDLE_TIME);
+  assert.equal(presenceWrites(backend).length, 0);
+  assert.equal(await app.evaluate('submitRemplacementPresence("2026-11-01")'), true);
   assert.equal(backend.data[F.presence][0].fields[F.pDate], '2026-11-01T12:00:00.000Z');
   assert.equal(backend.data[F.presence][0].fields[F.pLesson], 'Remplacement');
+  assert.equal(app.document.getElementById('remp-save-status').dataset.status, 'saved');
   await timers.advance(2000);
   assert.ok(app.document.getElementById('remp-chapitre'));
   assert.equal(app.document.getElementById('remp-lecon').value, 'Remplacement');
@@ -218,20 +288,20 @@ test('la déconnexion arrête les envois et garde les brouillons isolés par ens
   const fixture = await setup();
   fixture.edit('4.3', 'Brouillon Alice');
   fixture.app.evaluate('resetTeacherState()');
-  await fixture.timers.advance(SAVE_DELAY + 1000);
+  await fixture.timers.advance(IDLE_TIME);
   assert.equal(presenceWrites(fixture.backend).length, 0);
   assert.match(draftText(fixture), /Brouillon Alice/);
   const other = await setup({ backend: fixture.backend, storage: fixture.storage, actor: fixture.backend.beth });
   assert.equal(other.el('pres-chapitre').value, '');
   assert.equal(other.el('pres-lecon').value, '');
-  await other.timers.advance(SAVE_DELAY + 1000);
+  await other.timers.advance(IDLE_TIME);
   assert.equal(presenceWrites(other.backend).length, 0);
 });
 
-test('un brouillon déjà synchronisé ne masque pas une correction ultérieure dans Airtable', async () => {
+test('une saisie déjà enregistrée ne masque pas une correction ultérieure dans Airtable', async () => {
   const fixture = await setup();
   fixture.edit('4.3', 'Ancienne saisie');
-  await fixture.timers.advance(SAVE_DELAY);
+  await fixture.save();
   fixture.backend.data[F.presence][0].fields[F.pChapter] = '5.2';
   fixture.backend.data[F.presence][0].fields[F.pLesson] = 'Correction sur Airtable';
   await fixture.app.evaluate(`onPresenceDateChange('${fixture.backend.classId}')`);
@@ -263,7 +333,7 @@ test('une déconnexion pendant un lot empêche les lots suivants de partir', asy
   fixture.app.evaluate('resetTeacherState()');
   release();
   await saving;
-  await fixture.timers.advance(SAVE_DELAY);
+  await fixture.timers.advance(IDLE_TIME);
   assert.equal(backend.data[F.presence].length, 10);
   assert.equal(presenceWrites(backend).length, 1);
 });
@@ -290,22 +360,18 @@ test('une réponse tardive de l’historique après sauvegarde ne modifie pas le
   assert.equal(fixture.app.evaluate('Object.keys(state.presenceHistory).length'), 0);
 });
 
-test('recharger après deux minutes conserve la minute restante avant synchronisation', async () => {
+test('un ancien brouillon de l’enregistrement automatique attend une validation après reprise', async () => {
   const fixture = await setup();
-  fixture.edit('4.3', 'Délai conservé');
-  const restored = await setup({ backend: fixture.backend, storage: fixture.storage,
-    now: new Date(new Date(NOW).getTime() + 2 * 60 * 1000).toISOString() });
-  await restored.timers.advance(59999);
-  assert.equal(presenceWrites(restored.backend).length, 0);
-  await restored.timers.advance(1);
-  assert.equal(restored.backend.data[F.presence][0].fields[F.pLesson], 'Délai conservé');
-});
-
-test('un brouillon vieux de plus de trois minutes est synchronisé dès la reprise', async () => {
-  const fixture = await setup();
-  fixture.edit('4.3', 'Délai écoulé');
+  fixture.edit('4.3', 'Ancien brouillon à valider');
+  const drafts = JSON.parse(draftText(fixture));
+  drafts[0].updatedAt = new Date(NOW).getTime() - 24 * 60 * 60 * 1000;
+  fixture.storage.setItem(fixture.storageKey, JSON.stringify(drafts));
   const restored = await setup({ backend: fixture.backend, storage: fixture.storage,
     now: new Date(new Date(NOW).getTime() + 4 * 60 * 1000).toISOString() });
-  await restored.timers.advance(0);
-  assert.equal(restored.backend.data[F.presence][0].fields[F.pLesson], 'Délai écoulé');
+  assert.equal(restored.el('pres-lecon').value, 'Ancien brouillon à valider');
+  await restored.app.dispatchEvent('online');
+  await restored.timers.advance(IDLE_TIME);
+  assert.equal(presenceWrites(restored.backend).length, 0);
+  assert.equal(await restored.save(), true);
+  assert.equal(restored.backend.data[F.presence][0].fields[F.pLesson], 'Ancien brouillon à valider');
 });

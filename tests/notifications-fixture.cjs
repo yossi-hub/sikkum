@@ -214,6 +214,7 @@ function makeTimers() {
 
 function loadApp(backend = makeBackend(), actor = backend.alice, now = NOW, options = {}) {
   const NativeDate = Date;
+  const windowListeners = new Map();
   const currentTime = () => new NativeDate(now).getTime() + (options.timers?.elapsed?.() || 0);
   class Clock extends NativeDate {
     constructor(...args) { super(...(args.length ? args : [currentTime()])); }
@@ -225,7 +226,10 @@ function loadApp(backend = makeBackend(), actor = backend.alice, now = NOW, opti
     setInterval() { return 1; }, clearInterval() {},
     setTimeout: options.timers ? options.timers.setTimeout : () => 1,
     clearTimeout: options.timers ? options.timers.clearTimeout : () => {},
-    addEventListener() {}, scrollTo() {},
+    addEventListener(name, callback) {
+      if (!windowListeners.has(name)) windowListeners.set(name, []);
+      windowListeners.get(name).push(callback);
+    }, scrollTo() {},
     localStorage: options.storage || { getItem() { return null; }, setItem() {}, removeItem() {} },
     __getAll: backend.getAll, __api: backend.api, __actor: actor
   };
@@ -240,6 +244,10 @@ function loadApp(backend = makeBackend(), actor = backend.alice, now = NOW, opti
     context
   );
   return { context, feature: context.LaviNotifications, document,
+    async dispatchEvent(name) {
+      for (const callback of windowListeners.get(name) || []) await callback({ type: name });
+      for (let turn = 0; turn < 30; turn++) await Promise.resolve();
+    },
     evaluate(code) { return vm.runInContext(code, context); } };
 }
 

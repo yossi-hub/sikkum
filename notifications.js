@@ -308,7 +308,8 @@
       const list = document.getElementById('pres-list-' + classId);
       const chapter = document.getElementById('pres-chapitre-' + classId);
       const lesson = document.getElementById('pres-lecon-' + classId);
-      const status = document.getElementById('pres-autosave-' + classId);
+      const status = document.getElementById('pres-save-status-' + classId);
+      const saveButton = document.getElementById('pres-btn-' + classId);
       const errorBox = document.getElementById('pres-error-' + classId);
       const badge = document.getElementById('pres-status-' + classId);
       const block = document.getElementById('presblock-' + classId);
@@ -318,6 +319,7 @@
       }
       updatePresenceDateWarning(classId);
       if (status) { status.textContent = 'טוען נוכחות…'; status.dataset.status = 'loading'; }
+      if (saveButton) { saveButton.disabled = true; saveButton.textContent = 'שמור'; }
       for (const field of [chapter, lesson]) {
         if (field) { field.value = ''; field.disabled = true; }
       }
@@ -354,7 +356,8 @@
         cache.loading = false;
         cache.loaded = true;
         for (const field of [chapter, lesson]) { if (field) field.disabled = false; }
-        if (status) { status.textContent = 'השינויים נשמרים אוטומטית לאחר 3 דקות ללא שינוי'; status.dataset.status = 'ready'; }
+        if (saveButton) saveButton.disabled = false;
+        if (status) { status.textContent = 'בסיום מילוי הנוכחות יש ללחוץ על שמור'; status.dataset.status = 'ready'; }
         restorePresenceDraft(cls, dateStr, false, loadedVersion);
         renderPresenceHistory(classId);
       } catch (_) {
@@ -362,7 +365,8 @@
         cache.loading = false;
         cache.loaded = false;
         for (const field of [chapter, lesson]) { if (field) field.disabled = true; }
-        if (status) { status.textContent = 'הסנכרון ממתין לטעינת הנוכחות'; status.dataset.status = 'error'; }
+        if (saveButton) saveButton.disabled = true;
+        if (status) { status.textContent = 'השמירה ממתינה לטעינת הנוכחות'; status.dataset.status = 'error'; }
         if (list) list.innerHTML = '';
         if (errorBox) errorBox.innerHTML = '<div class="error-msg">לא ניתן לטעון את הנוכחות לתאריך זה. ' +
           '<button type="button" class="btn-ghost" onclick="onPresenceDateChange(\'' + html(classId) + '\')">ניסיון נוסף</button></div>';

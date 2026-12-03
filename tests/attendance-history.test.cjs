@@ -51,7 +51,7 @@ function delayHistory(fixture, options = {}) {
 test('la séance sélectionnée apparaît dans l’historique dès la sauvegarde confirmée', async () => {
   const fixture = await setup();
   fixture.edit();
-  await fixture.timers.advance(SAVE_DELAY);
+  await fixture.save();
   const html = fixture.el('pres-hist').innerHTML;
   assert.match(html, /03\/11\/26/);
   assert.match(html, /4\.3/);
@@ -120,6 +120,8 @@ test('une sauvegarde partielle attend la confirmation de tous les lots avant d�
   assert.equal(fixture.sessions().length, 0);
   assert.doesNotMatch(fixture.el('pres-hist').innerHTML, /pres-hist-item/);
   await fixture.timers.advance(30000);
+  assert.equal(fixture.sessions().length, 0);
+  await fixture.save();
   assert.equal(fixture.sessions().length, 1);
   assert.equal(fixture.sessions()[0].total, 12);
   assert.match(fixture.el('pres-hist').innerHTML, /1\/12 ✓/);
