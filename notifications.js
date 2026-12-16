@@ -94,8 +94,7 @@
     d.setUTCDate(d.getUTCDate() + days);
     return d.toISOString().slice(0, 10);
   }
-  function suggestedAttendanceDate(jour, today) {
-    if (!addDays(today, 0)) return '';
+  function scheduledAttendanceDays(jour) {
     const words = textValue(jour).normalize('NFD').replace(/\p{M}/gu, '')
       .toLowerCase().split(/[^\p{L}]+/u);
     const aliases = [
@@ -104,9 +103,29 @@
       ['jeudi', 'thursday', 'חמישי'], ['vendredi', 'friday', 'שישי', 'ששי'],
       ['samedi', 'saturday', 'שבת']
     ];
-    const days = aliases.map(function (names, day) {
+    return aliases.map(function (names, day) {
       return names.some(function (name) { return words.includes(name); }) ? day : -1;
     }).filter(function (day) { return day >= 0; });
+  }
+  function attendanceStartMinutes(horaires) {
+    const match = textValue(horaires).match(/^\s*(\d{1,2})(?:\s*[:.]\s*(\d{2})|\s*h(?:\s*(\d{2}))?)?(?=\s*(?:[-–—à]|$))/i);
+    if (!match) return 1440;
+    const hour = Number(match[1]), minute = Number(match[2] || match[3] || 0);
+    return hour < 24 && minute < 60 ? hour * 60 + minute : 1440;
+  }
+  function compareAttendanceClasses(a, b) {
+    // Du lundi au dimanche ; retenir le premier jour pour les classes à plusieurs séances.
+    const firstDay = function (cls) {
+      return Math.min(7, ...scheduledAttendanceDays(cls.jour).map(function (day) { return (day + 6) % 7; }));
+    };
+    const dayA = firstDay(a), dayB = firstDay(b);
+    if (dayA !== dayB) return dayA - dayB;
+    if (dayA === 7) return 0;
+    return attendanceStartMinutes(a.horaires) - attendanceStartMinutes(b.horaires);
+  }
+  function suggestedAttendanceDate(jour, today) {
+    if (!addDays(today, 0)) return '';
+    const days = scheduledAttendanceDays(jour);
     if (!days.length) return today;
     const weekday = new Date(today + 'T12:00:00Z').getUTCDay();
     const daysAgo = Math.min.apply(null, days.map(function (day) { return (weekday - day + 7) % 7; }));
@@ -268,7 +287,26 @@
     fetchClassesData = async function () {
       const capture = captureSession();
       const loaded = await originalFetch.apply(this, arguments);
-      if (loaded && current(capture)) pendingFromLoadedClasses();
+      if (!loaded || !current(capture)) return loaded;
+      const classes = state.classes;
+      const hours = new Map();
+      // Le chargement principal ne conserve pas les horaires : lire seulement ce champ.
+      try {
+        for (let i = 0; i < classes.length; i += 20) {
+          if (!current(capture)) return false;
+          const formula = 'OR(' + classes.slice(i, i + 20).map(function (cls) {
+            return 'RECORD_ID()=' + formulaString(cls.id);
+          }).join(',') + ')';
+          const records = await getAll(BASE_COURS, TABLE_CLASSES, query([FLD_CL_HORAIRES], formula));
+          for (const record of records) hours.set(record.id, record.fields[FLD_CL_HORAIRES] || '');
+        }
+      } catch (_) {
+        // Les présences restent accessibles si cette seule lecture complémentaire échoue.
+        console.warn('Tri des classes : horaires indisponibles');
+      }
+      if (!current(capture) || state.classes !== classes) return false;
+      for (const cls of classes) cls.horaires = hours.get(cls.id) || '';
+      pendingFromLoadedClasses();
       return loaded;
     };
     const originalSubmit = submitClass;
@@ -295,6 +333,13 @@
   function installAttendanceDateUI() {
     if (attendanceUIInstalled) return;
     attendanceUIInstalled = true;
+    const originalBuild = buildPresenceHtml;
+    buildPresenceHtml = function () {
+      const sourceClasses = state.classes;
+      state.classes = sourceClasses.slice().sort(compareAttendanceClasses);
+      try { return originalBuild.apply(this, arguments); }
+      finally { state.classes = sourceClasses; }
+    };
     // Charger la séance proposée avant de permettre la saisie : les présences
     // préchargées par l'app correspondent au jour courant, pas forcément au cours.
     loadAndRenderPresenceChecklist = async function (classId, dateStr) {
