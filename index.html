@@ -2821,6 +2821,7 @@ async function loadAbsenceClasses() {
       records.push(...(res.records || []));
     }
     state.absenceClasses = records
+      .filter(r => ['In Progress', 'Upcoming'].includes(r.fields[FLD_CL_STATUS]))
       .map(r => ({ id: r.id, num: r.fields[FLD_CL_NUM] || r.id }))
       .sort((a, b) => String(a.num).localeCompare(String(b.num), 'fr', { numeric: true }));
     absenceClassesLoaded = true;
